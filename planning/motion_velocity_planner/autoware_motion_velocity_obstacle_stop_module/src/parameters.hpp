@@ -284,6 +284,10 @@ struct StopPlanningParam
     double sudden_object_acc_threshold{};
     double sudden_object_dist_threshold{};
     bool abandon_to_stop{};
+    // [STOP-MARGIN-PER-TYPE 2026-12-23] Longitudinal stop margin for this type [m]; negative
+    // (or not set) uses stop_planning.stop_margin.  User: stop further from CAR/TRUCK/BUS so a
+    // parked vehicle still has room to pull out.
+    double stop_margin{-1.0};
   };
   std::unordered_map<std::string, ObjectTypeSpecificParams> object_type_specific_param_map;
 
@@ -346,6 +350,12 @@ struct StopPlanningParam
             node, param_prefix + type_str + ".sudden_object_dist_threshold"),
           get_or_declare_parameter<bool>(node, param_prefix + type_str + ".abandon_to_stop")};
 
+        {
+          const std::string name = param_prefix + type_str + ".stop_margin";
+          param.stop_margin = node.has_parameter(name)
+                                ? node.get_parameter(name).as_double()
+                                : node.declare_parameter<double>(name, -1.0);
+        }
         param.sudden_object_acc_threshold =
           std::min(param.sudden_object_acc_threshold, common_param.limit_min_accel);
         param.limit_min_acc = std::min(param.limit_min_acc, param.sudden_object_acc_threshold);
@@ -361,6 +371,20 @@ struct StopPlanningParam
       return "default";
     }
     return stop_obstacle_classification.to_string();
+  }
+  // The stop margin for this obstacle type: its own when set, else stop_margin.
+  double stop_margin_for(const StopObstacleClassification & stop_obstacle_classification) const
+  {
+    const auto it = object_type_specific_param_map.find(stop_obstacle_classification.to_string());
+    if (it == object_type_specific_param_map.end() || it->second.stop_margin < 0.0) {
+      return stop_margin;
+    }
+    return it->second.stop_margin;
+  }
+  bool has_own_stop_margin(const StopObstacleClassification & stop_obstacle_classification) const
+  {
+    const auto it = object_type_specific_param_map.find(stop_obstacle_classification.to_string());
+    return it != object_type_specific_param_map.end() && it->second.stop_margin >= 0.0;
   }
   ObjectTypeSpecificParams get_param(
     const StopObstacleClassification & stop_obstacle_classification) const

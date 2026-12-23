@@ -1108,6 +1108,8 @@ double ObstacleStopModule::calc_desired_stop_margin(
   const double dist_to_collide_on_ref_traj)
 {
   // calculate default stop margin
+  // [STOP-MARGIN-PER-TYPE 2026-12-23] the obstacle type's own margin when it has one
+  const double type_stop_margin = stop_planning_param_.stop_margin_for(stop_obstacle.classification);
   const double default_stop_margin = [&]() {
     const double v_ego = planner_data->current_odometry.twist.twist.linear.x;
     const double v_obs = stop_obstacle.velocity;
@@ -1132,7 +1134,7 @@ double ObstacleStopModule::calc_desired_stop_margin(
           "Relative velocity (%.3f) is too close to zero. Using minimum safe value for "
           "calculation.",
           rel_vel);
-        return stop_planning_param_.stop_margin;  // Return default stop margin as fallback
+        return type_stop_margin;  // Return default stop margin as fallback
       }
 
       const double T_coast = std::max(
@@ -1150,10 +1152,12 @@ double ObstacleStopModule::calc_desired_stop_margin(
 
     if (dist_to_collide_on_ref_traj > ref_traj_length) {
       // Use terminal margin (terminal_stop_margin) for obstacle stop
-      return stop_planning_param_.terminal_stop_margin;
+      return stop_planning_param_.has_own_stop_margin(stop_obstacle.classification)
+               ? std::max(stop_planning_param_.terminal_stop_margin, type_stop_margin)
+               : stop_planning_param_.terminal_stop_margin;
     }
 
-    return stop_planning_param_.stop_margin;
+    return type_stop_margin;
   }();
 
   // calculate stop margin on curve
@@ -1182,6 +1186,13 @@ double ObstacleStopModule::calc_desired_stop_margin(
     last_observed_behavior_stop_time_and_margin_.has_value() &&
     (current_time - last_observed_behavior_stop_time_and_margin_->first).seconds() <=
       stop_planning_param_.behavior_stop_margin_hold_time) {
+    // [STOP-MARGIN-PER-TYPE 2026-12-23] Lining up with a behavior stop (frenet "stopping short"
+    // in front of a blocked lane) took min_behavior_stop_margin 0.75 m and dropped the vehicle
+    // margin: a car-blocked lane stopped like any box (sim taman: 1.2-1.3 m both).  A type
+    // with its own margin keeps at least it.
+    if (stop_planning_param_.has_own_stop_margin(stop_obstacle.classification)) {
+      return std::max(last_observed_behavior_stop_time_and_margin_->second, type_stop_margin);
+    }
     return last_observed_behavior_stop_time_and_margin_->second;
   }
   return stop_margin_on_curve;
@@ -1481,7 +1492,7 @@ double ObstacleStopModule::calc_margin_from_obstacle_on_curve(
 
     if (
       1 < short_traj_points.size() &&
-      stop_planning_param_.stop_margin + std::abs(x_offset_to_bumper) < sum_short_traj_length) {
+      default_stop_margin + std::abs(x_offset_to_bumper) < sum_short_traj_length) {
       break;
     }
     sum_short_traj_length +=
@@ -1496,7 +1507,7 @@ double ObstacleStopModule::calc_margin_from_obstacle_on_curve(
   const auto calculate_distance_from_straight_ego_path =
     [&](const auto & ego_pose, const auto & object_polygon) {
       const auto forward_ego_pose = autoware_utils_geometry::calc_offset_pose(
-        ego_pose, stop_planning_param_.stop_margin + 3.0, 0.0, 0.0);
+        ego_pose, default_stop_margin + 3.0, 0.0, 0.0);
       const auto ego_straight_segment = autoware_utils_geometry::Segment2d{
         convert_point(ego_pose.position), convert_point(forward_ego_pose.position)};
       return boost::geometry::distance(ego_straight_segment, object_polygon);
